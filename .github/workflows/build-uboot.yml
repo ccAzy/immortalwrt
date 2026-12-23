@@ -1,0 +1,115 @@
+# 可选：构建 Cudy TR3000 配套 DHCP U-Boot（来源 weekdaycare/bl-mt798x-dhcpd，思路参考
+# weekdaycare/immortalwrt-mt7981-cudy-tr3000 的 uboot-builder.yml）。
+#
+# 手动触发；不随固件 push 自动跑，不影响既有 tr3000-* 固件发布。
+# - 128MB 闪存：BOARD=cudy_tr3000-v1 / VERSION=2025 / MULTI_LAYOUT=1 → 三分区布局
+#   （支持原厂 UBI 大小 64MB、扩容 112MB、最大 122MB）；
+# - 256MB 闪存：BOARD=cudy_tr3000-v1-256mb / MULTI_LAYOUT=0 → 单分区布局。
+# 源码用 ref 输入固定到某个 commit（默认是 2026-12-23 观察到的 master HEAD），
+# 只有手动改 ref 才会换上游版本。构建产物只发布到 Release，绝不自动刷写任何设备。
+name: 构建 TR3000 U-Boot（DHCP）
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "weekdaycare/bl-mt798x-dhcpd 的 commit SHA / 分支 / tag"
+        required: true
+        default: "f6b361ed80012244b1ed33be1b5080b4d65e83fb"
+        type: string
+      prerelease:
+        description: "是否发布为预发布版本（Pre-release）"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tr3000-uboot-build
+  cancel-in-progress: false
+
+jobs:
+  uboot:
+    name: 编译 128M 三分区 + 256M 单分区
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: 安装构建依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            bison build-essential device-tree-compiler flex \
+            gcc-aarch64-linux-gnu libssl-dev qemu-user-static dos2unix
+
+      - name: 拉取并固定 U-Boot 源码
+        env:
+          WRT_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          case "$WRT_REF" in
+            ""|-*|*[!A-Za-z0-9._/-]*) echo "非法 ref: $WRT_REF" >&2; exit 2 ;;
+          esac
+          git init -q wrt
+          git -C wrt remote add origin https://github.com/weekdaycare/bl-mt798x-dhcpd.git
+          git -C wrt fetch -q --depth=1 origin "$WRT_REF"
+          git -C wrt checkout -q FETCH_HEAD
+          WRT_SHA=$(git -C wrt rev-parse HEAD)
+          echo "WRT_SHA=$WRT_SHA" >> "$GITHUB_ENV"
+          git -C wrt log -1 --format='源码: %H %s'
+
+      - name: 编译 256M 单分区与 128M 三分区 U-Boot
+        working-directory: wrt
+        run: |
+          set -euo pipefail
+          test -f build.sh
+          chmod +x build.sh
+          echo "=== 256M 单分区：BOARD=cudy_tr3000-v1-256mb MULTI_LAYOUT=0 ==="
+          SOC=mt7981 BOARD=cudy_tr3000-v1-256mb VERSION=2025 MULTI_LAYOUT=0 ./build.sh
+          echo "=== 128M 三分区：BOARD=cudy_tr3000-v1 MULTI_LAYOUT=1 ==="
+          SOC=mt7981 BOARD=cudy_tr3000-v1 VERSION=2025 MULTI_LAYOUT=1 ./build.sh
+
+      - name: 收集产物并生成校验和
+        working-directory: wrt
+        run: |
+          set -euo pipefail
+          BUILD_TIME=$(date +'%Y%m%d-%H%M%S')
+          echo "BUILD_TIME=$BUILD_TIME" >> "$GITHUB_ENV"
+          DATE_TAG=$(TZ=UTC-8 date +%y.%m.%d)
+          mkdir -p upload
+          shopt -s nullglob
+          files=(output/*.bin)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "没有 U-Boot 产物（output/*.bin）" >&2
+            exit 1
+          fi
+          for f in "${files[@]}"; do
+            base=$(basename "$f")
+            name=${base%.*}
+            ext=${base##*.}
+            cp -f "$f" "upload/${name}_${DATE_TAG}.${ext}"
+          done
+          ( cd upload && sha256sum *.bin > SHA256SUMS.txt )
+          ls -lh upload
+          NF=$(find upload -maxdepth 1 -name '*.bin' | wc -l)
+          echo "U-Boot 产物 $NF 个"
+          [ "$NF" -ge 2 ] || { echo "至少应有 128M+256M 两组产物" >&2; exit 1; }
+
+      - name: 发布到 GitHub Release
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
+        with:
+          tag_name: Uboot-${{ env.BUILD_TIME }}
+          name: TR3000 U-Boot ${{ env.BUILD_TIME }}
+          prerelease: ${{ inputs.prerelease }}
+          body: |
+            **TR3000 配套 DHCP U-Boot**
+
+            - 源码：`weekdaycare/bl-mt798x-dhcpd` @ `${{ env.WRT_SHA }}`
+            - 128MB 闪存：`cudy_tr3000-v1`，`MULTI_LAYOUT=1`，三分区布局（原厂 UBI 64MB / 扩容 112MB / 最大 122MB）
+            - 256MB 闪存：`cudy_tr3000-v1-256mb`，`MULTI_LAYOUT=0`，单分区布局
+            - 文件名日期后缀 `_YY.MM.DD` 与 `SHA256SUMS.txt` 一一对应
+
+            按你的闪存容量/U-Boot 布局选对应 `.bin`；**刷 U-Boot 有变砖风险，刷前先读 README「变体怎么选」并确认机型**。
+            本工作流只构建与发布，不会自动刷写设备。
+          files: wrt/upload/*

@@ -5,9 +5,9 @@
 ## 特性
 
 - **内核**：Linux 6.6 LTS，含 BBRv3 补丁（`target/linux/generic/hack-6.6/602-net-tcp_bbr-bbrv3.patch`）
-- **WiFi 驱动**：MTK 闭源 `mt_wifi`(mx1e) + WARP v2；双频 2.4G(WE40) / 5G(HE80)
+- **WiFi 驱动**：MTK 闭源 `mt_wifi`(mx1e) + WARP v2；双频 2.4G(WE40) / 5G(HE80)；已移植上游 `711843c` 的 **18 条安全补丁**（`package/mtk/drivers/mt_wifi/patches/025`–`042`：加密随机数、组密钥、OWE/EAPOL 内存安全、SAE/PMF/WNM/GAS/RRM 边界检查、分片拷贝长度等）
 - **WiFi 默认值**：SSID 与密码**不预置**（首次启动自动生成 `ImmortalWrt` / `ImmortalWrt_5GHz`，**不隐藏**），刷完自行在「网络 → 无线」里设——隐藏 SSID 是本机手工配置，不是固件默认
-- **硬件加速**：有线 HNAT / 无线 WHNAT 全锥形 NAT（`luci-app-turboacc-mtk`，需 `kmod-tls=y` 才会进固件）
+- **硬件加速**：有线 HNAT / 无线 WHNAT 全锥形 NAT（`luci-app-turboacc-mtk`，需 `kmod-tls=y` 才会进固件）；已移植上游 `c377f2a` 的 **HNAT/ethernet 驱动修复**（PPE cache/init/idle、VLAN skb 归属、CoW 注入、PPD 生命周期、MT7531 双 CPU 口、新增 `9999-06`–`18` 等 16 个补丁）
 - **TCP 调优**：BBRv3 + `fq_codel`，conntrack 上限 65536，socket 缓冲区 6MB（`configs/tr3000-sysctl.conf`）
 - **DNS**：`stubby` 提供 DNS-over-TLS（阿里 223.5.5.5 / 223.6.6.6 + 腾讯 `dot.pub`），`dnsmasq` 8k 缓存、不缓存否定应答
 - **广告过滤**：`adblock-fast` 已装但**默认关闭**（`enabled='0'`，且 5.5 万条规则不进固件）；刷完需自己挂规则源再启用，或用 `工具/restore-my-config.sh` 生成屏蔽表
@@ -26,7 +26,7 @@
 | `256M` | `cudy_tr3000-v1-256mb`（R103） | **仅 256MB 闪存批次**，128MB 机器绝不适用 | 230 MiB（`reg = <0x5c0000 0xe600000>`） | `TR3000-256M-256mb-*` |
 
 - `64M` 只剩约 64 MiB UBI 空间，应用装多了容易紧张；`112M` 是给已刷 U-Boot Mod 三分区布局的机器，**原厂 U-Boot 的机器直接刷 `112M` 会因分区表不匹配起不来**。
-- 本仓库 Release **不包含 U-Boot**。`112M` / `256M` 能否启动取决于你机器上已有的 U-Boot 布局；没有匹配的 U-Boot 时请先准备并核对，不要把 `ubootmod` 固件往原厂布局的机子上灌。需要配套 128M 三分区 / 256M DHCP U-Boot 可参考 [weekdaycare/immortalwrt-mt7981-cudy-tr3000](https://github.com/weekdaycare/immortalwrt-mt7981-cudy-tr3000)（自行评估，本仓库只发固件）。
+- 固件构建产物本身**不打包 U-Boot**。`112M` / `256M` 能否启动取决于你机器上已有的 U-Boot 布局；没有匹配的 U-Boot 时请先准备并核对，不要把 `ubootmod` 固件往原厂布局的机子上灌。配套 128M 三分区 / 256M DHCP U-Boot 可用本仓库手动触发的 `构建 TR3000 U-Boot（DHCP）` 工作流（见下），也可直接参考 [weekdaycare/immortalwrt-mt7981-cudy-tr3000](https://github.com/weekdaycare/immortalwrt-mt7981-cudy-tr3000)。
 - 日常升级用 `*-upgrade.bin`（`squashfs-sysupgrade`），系统起不来时用 `*-recovery.bin`（`initramfs-kernel`）；下载后先核对 `SHA256SUMS.txt`。
 
 ## 预置包
@@ -109,11 +109,26 @@ GitHub Actions（`ubuntu-22.04`，超时 360 分钟）：
 - 冷启动约 3~5 小时；缓存命中约 77~110 分钟（实测）
 - 产物上传 Artifact 并附到 Release；`SHA256SUMS.txt` 覆盖全部固件 **和 `packages.tar.zst`**
 
+## 可选：构建配套 U-Boot（手动触发）
+
+`.github/workflows/build-uboot.yml`（Actions → `构建 TR3000 U-Boot（DHCP）` → Run workflow）：
+
+- 源码：`weekdaycare/bl-mt798x-dhcpd`，`ref` 输入默认固定为 commit `f6b361ed…`（2026-12-23 的 `master` HEAD），可手动指定别的分支/tag/commit；**不会跟随上游漂移**。
+- 一次编两组：
+  - **128MB 闪存**：`BOARD=cudy_tr3000-v1 VERSION=2025 MULTI_LAYOUT=1` → 三分区布局，支持原厂 UBI 64MB / 扩容 112MB / 最大 122MB；
+  - **256MB 闪存**：`BOARD=cudy_tr3000-v1-256mb VERSION=2025 MULTI_LAYOUT=0` → 单分区布局。
+- 产物改名为 `*_YY.MM.DD.bin`，附 `SHA256SUMS.txt`，发布到 `Uboot-时间戳` Release；**绝不自动刷写设备**。
+- 刷 U-Boot 风险高于刷固件：先核对 `BOARD`/布局与自己的闪存容量（前两行里的 `cudy_tr3000-v1` 是 128MB 板，别被文件名日期绕晕）；变砖需 TTL/编程器救。
+
 ## 上游与更新巡检
 
-- 本仓库是 padavanonly 的源码树**本地快照 + 定制**（源码定格在 2026-11-07），设备定义 / DTS / 闭源驱动来自上游，`VPNMAX` 式的自动 merge 不适用；上游 2026-12 已更名为 `padavanonly/immortalwrt-mt798x-mtwifi`。
+- 本仓库起点是 padavanonly 的源码树 **2026-11-07 本地快照 + 定制**，设备定义 / DTS / 闭源驱动来自上游，不做自动 merge；上游 2026-12 已更名为 `padavanonly/immortalwrt-mt798x-mtwifi`。
+- 2026-12-23 已**人工移植上游 11-07 之后的两个实质修复**：
+  - `711843c0f6` `mtwifi: fix security vulnerabilities` → 18 个 mt_wifi 安全补丁（`09730cc`）；
+  - `c377f2a926` `mediatek: fix hnat and ethernet drivers` → 27 个文件，+2768/−208（`c8e7b7a`）。上游 parent 与本快照在 `9999-02-mtk_enhance.patch` 的上下文不同，该文件的 −16 行改动按同语义适配，其余 26 个文件原样应用。
+  - 上游同期 merge（`c7b9308` 等）带入的其它新设备（netcore n30 pro / nradio / cmcc xr30 等）与 TR3000 无关，未引入。
 - `.github/workflows/watch-upstream.yml` 每月 1 日 02:00 UTC 比对上游 `openwrt-24.10-6.6` HEAD 与 `configs/upstream-watch` 基线：**有前进就让任务失败发通知**，Job Summary 附 compare 链接；只报告，不自动 merge、不改文件。评估并同步（或决定跳过）后，手动把 `configs/upstream-watch` 的首个 SHA 更新为新基线。
-- `configs/upstream-watch` 里的 `c377f2a9…` 是 2026-12-23 观察到的上游 HEAD，用作**未来巡检参照点**，不代表本分支已经同步到它。同步上游时优先评估内核/驱动/DTS 与分区布局改动，不要盲合。
+- `configs/upstream-watch` 的基线 `c377f2a9…` 是 2026-12-23 观察到的上游 HEAD；上述两个提交已移植，所以当前巡检应与上游一致。以后上游再前进会触发失败通知，同步后更新该 SHA。
 
 ## 刷机
 
@@ -126,6 +141,7 @@ GitHub Actions（`ubuntu-22.04`，超时 360 分钟）：
 - [OpenWrt](https://openwrt.org)
 - [ImmortalWrt](https://github.com/immortalwrt)
 - [padavanonly/immortalwrt-mt798x-mtwifi](https://github.com/padavanonly/immortalwrt-mt798x-mtwifi)（原 `immortalwrt-mt798x-6.6`）
+- U-Boot 来源：[weekdaycare/bl-mt798x-dhcpd](https://github.com/weekdaycare/bl-mt798x-dhcpd)（基于 hanwckf / Yuzhii 的 mt798x DHCP U-Boot 改版）
 - [kenzok8/openwrt-packages](https://github.com/kenzok8/openwrt-packages)
 - 主题：[sbwml/luci-theme-argon](https://github.com/sbwml/luci-theme-argon)、[eamonxg/luci-theme-aurora](https://github.com/eamonxg/luci-theme-aurora)、[anothaDev/luci-theme-vantage](https://github.com/anothaDev/luci-theme-vantage)
 
