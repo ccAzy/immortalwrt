@@ -25,8 +25,8 @@
 | `112M`（当前在用） | `cudy_tr3000-v1-ubootmod`（R47） | **128MB 闪存** + 已刷 OpenWrt U-Boot Mod 布局 | 112 MiB（`reg = <0x5c0000 0x7000000>`） | `TR3000-112M-ubootmod-*` |
 | `256M` | `cudy_tr3000-v1-256mb`（R103） | **仅 256MB 闪存批次**，128MB 机器绝不适用 | 230 MiB（`reg = <0x5c0000 0xe600000>`） | `TR3000-256M-256mb-*` |
 
-- `64M` 只剩约 64 MiB UBI 空间，应用装多了容易紧张；`112M` 是给已刷 U-Boot Mod 三分区布局的机器，**原厂 U-Boot 的机器直接刷 `112M` 会因分区表不匹配起不来**。
-- 固件构建产物本身**不打包 U-Boot**。`112M` / `256M` 能否启动取决于你机器上已有的 U-Boot 布局；没有匹配的 U-Boot 时请先准备并核对，不要把 `ubootmod` 固件往原厂布局的机子上灌。配套 128M 三分区 / 256M DHCP U-Boot 可用本仓库手动触发的 `构建 TR3000 U-Boot（DHCP）` 工作流（见下），也可直接参考 [weekdaycare/immortalwrt-mt7981-cudy-tr3000](https://github.com/weekdaycare/immortalwrt-mt7981-cudy-tr3000)。
+- `64M` 只剩约 64 MiB UBI 空间，应用装多了容易紧张；`112M` 需要机器上已有 **UBI 112 MiB（起点 `0x5c0000`）的 U-Boot 布局**——例如 [Yuzhii0718/bl-mt798x-dhcpd](https://github.com/Yuzhii0718/bl-mt798x-dhcpd) 的 `cudy_tr3000-v1` 默认配置（`MTDPARTS ...2048k(fip),114688k(ubi)`，就是 112 MiB），或 weekdaycare 三分区 U-Boot Mod 的 112M 档。**原厂 U-Boot 的机器直接刷 `112M` 会因分区表不匹配起不来**。
+- 固件构建产物本身**不打包 U-Boot**。`112M` / `256M` 能否启动取决于你机器上已有的 U-Boot 布局；没有匹配的 U-Boot 时请先准备并核对，不要把 `ubootmod` 固件往原厂布局的机子上灌。配套 112M U-Boot 可用本仓库手动触发的 `构建 TR3000 U-Boot（DHCP）` 工作流（见下，来源 Yuzhii0718 上游）；256M / 三分区 U-Boot 是 weekdaycare fork 等下游的扩展，不在该工作流范围。
 - 日常升级用 `*-upgrade.bin`（`squashfs-sysupgrade`），系统起不来时用 `*-recovery.bin`（`initramfs-kernel`）；下载后先核对 `SHA256SUMS.txt`。
 
 ## 预置包
@@ -113,12 +113,12 @@ GitHub Actions（`ubuntu-22.04`，超时 360 分钟）：
 
 `.github/workflows/build-uboot.yml`（Actions → `构建 TR3000 U-Boot（DHCP）` → Run workflow）：
 
-- 源码：`weekdaycare/bl-mt798x-dhcpd`，`ref` 输入默认固定为 commit `f6b361ed…`（2026-12-23 的 `master` HEAD），可手动指定别的分支/tag/commit；**不会跟随上游漂移**。
-- 一次编两组：
-  - **128MB 闪存**：`BOARD=cudy_tr3000-v1 VERSION=2025 MULTI_LAYOUT=1` → 三分区布局，支持原厂 UBI 64MB / 扩容 112MB / 最大 122MB；
-  - **256MB 闪存**：`BOARD=cudy_tr3000-v1-256mb VERSION=2025 MULTI_LAYOUT=0` → 单分区布局。
-- 产物改名为 `*_YY.MM.DD.bin`，附 `SHA256SUMS.txt`，发布到 `Uboot-时间戳` Release；**绝不自动刷写设备**。
-- 刷 U-Boot 风险高于刷固件：先核对 `BOARD`/布局与自己的闪存容量（前两行里的 `cudy_tr3000-v1` 是 128MB 板，别被文件名日期绕晕）；变砖需 TTL/编程器救。
+- 源码：**`Yuzhii0718/bl-mt798x-dhcpd`**（你当前用的 U-Boot 上游），`ref` 默认固定为 commit `1d9922ed…`（2026-12-23 的 `master` HEAD），可手动指定别的分支/tag/commit；**不会跟随上游漂移**。
+- `version` 可选 `SP2`（默认，对应上游最新 Release 里 cudy_tr3000-v1 的 `_SP2-...-fixed-parts` 资产）/ `2025` / `SP1`。
+- 只编上游原生支持的这一组：`SOC=mt7981 BOARD=cudy_tr3000-v1 VERSION=SP2 VARIANT=default MULTI_LAYOUT=0 FIXED_MTDPARTS=1` → 默认单布局，`MTDPARTS` 的 UBI 为 **112 MiB**（`...2048k(fip),114688k(ubi)`），匹配本仓库 `112M` ubootmod 固件。
+- 产物为 `fip-*.bin`（ATF+U-Boot FIP）与 `bl2-*.img`（preloader），加 `_YY.MM.DD` 日期后缀，附 `SHA256SUMS.txt`，发布到 `Uboot-时间戳` Release；**绝不自动刷写设备**。
+- **上游没有 `cudy_tr3000-v1-256mb` 或 `multi_layout` 配置**，所以本工作流不构建 256M 单分区或 128M 三分区 U-Boot；需要那些请用 weekdaycare/bl-mt798x-dhcpd 等下游 fork。
+- 刷 U-Boot 风险高于刷固件：确认机型是 Cudy TR3000 v1 128MB 闪存并核对 U-Boot 布局；变砖需 TTL/编程器救。
 
 ## 上游与更新巡检
 
@@ -141,7 +141,7 @@ GitHub Actions（`ubuntu-22.04`，超时 360 分钟）：
 - [OpenWrt](https://openwrt.org)
 - [ImmortalWrt](https://github.com/immortalwrt)
 - [padavanonly/immortalwrt-mt798x-mtwifi](https://github.com/padavanonly/immortalwrt-mt798x-mtwifi)（原 `immortalwrt-mt798x-6.6`）
-- U-Boot 来源：[weekdaycare/bl-mt798x-dhcpd](https://github.com/weekdaycare/bl-mt798x-dhcpd)（基于 hanwckf / Yuzhii 的 mt798x DHCP U-Boot 改版）
+- U-Boot 来源：[Yuzhii0718/bl-mt798x-dhcpd](https://github.com/Yuzhii0718/bl-mt798x-dhcpd)（hanwckf's u-boot by Yuzhii 的 mt798x DHCP 改版，GPL-2.0）；256M/三分区扩展参考 [weekdaycare/bl-mt798x-dhcpd](https://github.com/weekdaycare/bl-mt798x-dhcpd)
 - [kenzok8/openwrt-packages](https://github.com/kenzok8/openwrt-packages)
 - 主题：[sbwml/luci-theme-argon](https://github.com/sbwml/luci-theme-argon)、[eamonxg/luci-theme-aurora](https://github.com/eamonxg/luci-theme-aurora)、[anothaDev/luci-theme-vantage](https://github.com/anothaDev/luci-theme-vantage)
 
