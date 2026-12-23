@@ -53,6 +53,15 @@
 > 固件里**没有** OpenClash、AdGuard Home、luci-app-upnp、bandix —— 上一版 README 写错了。
 > 代理客户端按需自己装（`opkg install luci-app-openclash` 或 Nikki）；广告过滤统一走 adblock-fast，不装 AdGuard Home。
 
+### 112M 变体的代理工具怎么选
+
+固件本身不预装代理，112M（128MB 闪存 / UBI 112MiB）足够装一套，但不要同时装多套：
+
+- **首选 Nikki（mihomo 内核 + LuCI）**：体积和功能最均衡，规则分流 / TUN / 订阅转换都有。
+- **最省资源：HomeProxy（sing-box 内核）**：内存占用最低，适合 VLESS-REALITY / Hysteria2 / TUIC 等 sing-box 系协议；需确认 opkg 源有 `luci-app-homeproxy` + `sing-box`。
+- **OpenClash**：功能最全但最重（mihomo 内核 + Geo 数据 + 依赖几十 MB），112M 能装、64M 不建议；只保留一个内核，别开超大 Geo 规则集。
+- **PassWall / SSR Plus**：依赖多、体积大，112M 上不如 Nikki / HomeProxy 划算。
+
 ## 快速构建
 
 ### 环境要求
@@ -105,9 +114,12 @@ make -j$(nproc) V=s
 GitHub Actions（`ubuntu-22.04`，超时 360 分钟）：
 
 - **工作流自检先跑**：`scripts/check-workflow-shell.py .github/workflows/*.yml` 解析 YAML（重复 key 直接报错）、把每个 `run:` 块过 `bash -n`、并要求所有 `uses:` pin 到 40 位 commit SHA（不再用可被上游改写的 `@v5` 浮动 tag）
-- ccache + `dl` + `toolchain` + `build_dir` 四层缓存，缓存 key 由 `feeds.conf.default` + `defconfig` + 内核 config + BBRv3 补丁内容哈希决定
-- 冷启动约 3~5 小时；缓存命中约 77~110 分钟（实测）
-- 产物上传 Artifact 并附到 Release；`SHA256SUMS.txt` 覆盖全部固件 **和 `packages.tar.zst`**
+- **TR3000 适配回归**：`scripts/check-tr3000.py` 校验三份 DTS 的 UBI 64/112/230MiB、`filogic.mk` 三设备、defconfig 三 profile、`mt_wifi` 安全补丁 025–042、workflow variant 映射
+- **variant 默认 `112M`**（当前在用；`all` 冷编译有触碰 360 分钟上限风险）；**`kmods` 默认 `needed`**：关闭 `CONFIG_ALL_KMODS`，只编固件所需 kmod（冷编译显著更快），要完整 kmod 仓库时手动选 `all`
+- ccache + `dl` + `toolchain` + `build_dir` 四层缓存；`build_dir` 使用 **v2 key = 配置种子 + 源码指纹**（`git ls-tree` 哈希 target/package/files/configs/defconfig），源码变化时丢弃旧 build_dir，避免旧产物干扰；其余三层按配置种子复用
+- `cache-keepalive.yml` 每周一、周四只做 restore 给缓存续期（防 GitHub 7 天闲置回收），不编译
+- 冷启动 `kmods=all` 实测约 5h17m（2026-12-23）；`kmods=needed` 与缓存命中后的耗时待下次构建实测
+- 产物上传 Artifact（保留 14 天）并附到 Release；`SHA256SUMS.txt` 覆盖全部固件 **和 `packages.tar.zst`**；每次成功发布后自动只保留最近 5 个 `tr3000-*` Release
 
 ## 可选：构建配套 U-Boot（手动触发）
 

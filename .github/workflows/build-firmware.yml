@@ -10,18 +10,28 @@ on:
       variant:
         description: "要编译哪个硬件变体"
         required: true
-        default: all
+        default: 112M
         type: choice
         options:
           - all # 三个都编（64M / 112M / 256M）
           - 112M # 只编 112M ubootmod（多数人这台）
           - 64M # 只编 64M 原厂 uboot
           - 256M # 只编 256M 大闪存
+      kmods:
+        description: "内核模块包范围：needed=只编固件需要的（快，推荐）；all=ALL_KMODS 全编（慢，packages 仓库才含全部 kmod）"
+        required: true
+        type: choice
+        default: "needed"
+        options:
+          - "needed"
+          - "all"
   push:
     branches:
       - padavanonly-24.10-6.6
     paths-ignore:
       - "**.md"
+      - ".github/**"
+      - "scripts/check-*.py"
 
 concurrency:
   group: tr3000-build
@@ -45,12 +55,13 @@ jobs:
 
       # 预检：run 块是字符串，YAML 合法不等于 shell 合法。
       # 实测踩过：改 for 循环时漏了循环体，CI 跑 9 分钟才报 syntax error。
-      - name: 工作流自检（YAML 重复 key / run 块 shell 语法 / action SHA pin）
+      - name: 工作流与 TR3000 适配自检（YAML / run 块 / action pin / DTS / 补丁）
         run: |
           python3 -c 'import yaml' 2>/dev/null \
             || sudo apt-get install -y -qq python3-yaml
           python3 scripts/check-workflow-shell.py \
             .github/workflows/*.yml
+          python3 scripts/check-tr3000.py
 
       # 手动触发时只编选中的变体；push 触发默认 all。
       # 三个变体共用同一轮内核与软件包编译，差别只在 rootfs 组装与镜像，
@@ -60,11 +71,12 @@ jobs:
         # 用 env 传值而不是直接塞进 run:，避免 shell 注入面
         env:
           VARIANT: ${{ github.event.inputs.variant }}
+          KMODS: ${{ github.event.inputs.kmods }}
         run: |
-          # push 触发时 inputs 为空（不是 "all"），必须当成 all，
-          # 否则会落到 *) 分支直接 exit 1（2026-11-06 实测踩过）
+          # push 触发时 inputs 为空：默认只编当前在用的 112M（冷编译 112M 已约 5h17m，
+          # all 三个变体有触碰 360 分钟上限的风险）；需要三变体请手动选 all。
           V="$VARIANT"
-          V="${V:-all}"
+          V="${V:-112M}"
           case "$V" in
             all)
               DEVS="cudy_tr3000-v1 cudy_tr3000-v1-ubootmod cudy_tr3000-v1-256mb"
@@ -78,9 +90,16 @@ jobs:
             *)
               echo "未知变体: $V"; exit 1;;
           esac
+          K="$KMODS"
+          K="${K:-needed}"
+          case "$K" in
+            needed|all) ;;
+            *) echo "未知 kmods 模式: $K"; exit 1 ;;
+          esac
           echo "devs=$DEVS" >> "$GITHUB_OUTPUT"
           echo "label=$LABEL" >> "$GITHUB_OUTPUT"
-          echo "本次编译: $LABEL  ($DEVS)"
+          echo "kmods=$K" >> "$GITHUB_OUTPUT"
+          echo "本次编译: $LABEL  ($DEVS)，kmods=$K"
 
       # 缓存键必须来自工作区内的文件哈希：hashFiles() 只认 $GITHUB_WORKSPACE
       # 下的路径，之前写成 hashFiles('/tmp/...') 恒为空串，键恒定 →
@@ -111,10 +130,17 @@ jobs:
                 target/linux/mediatek/filogic/config-6.6 \
                 target/linux/generic/hack-6.6/602-net-tcp_bbr-bbrv3.patch \
               | sha256sum | cut -c1-16)
+          # 源码指纹：只覆盖会影响 build_dir 的源码/配置树（docs、.github 改动不影响）。
+          # 用 git ls-tree（blob sha + 路径）而不是工作区文件内容：与 sparse checkout 无关且确定。
+          SRC=$(git ls-tree -r HEAD -- target package files configs defconfig feeds.conf.default \
+                | sha256sum | cut -c1-16)
           echo "hash=$H" >> "$GITHUB_OUTPUT"
+          echo "src=$SRC" >> "$GITHUB_OUTPUT"
           echo "缓存种子: $H"
+          echo "源码指纹: $SRC"
 
       - name: 恢复 ccache
+        id: restore_ccache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .ccache
@@ -122,6 +148,7 @@ jobs:
           restore-keys: pv-ccache-${{ runner.os }}-
 
       - name: 恢复 dl
+        id: restore_dl
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: dl
@@ -129,18 +156,52 @@ jobs:
           restore-keys: pv-dl-${{ runner.os }}-
 
       - name: 恢复工具链
+        id: restore_toolchain
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: staging_dir
           key: pv-toolchain-${{ runner.os }}-${{ steps.seed.outputs.hash }}
           restore-keys: pv-toolchain-${{ runner.os }}-
 
-      - name: 恢复 build_dir
+      - name: 恢复 build_dir（v2：按源码指纹隔离）
+        id: restore_builddir
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: build_dir
+          key: pv-builddir-v2-${{ runner.os }}-${{ steps.seed.outputs.hash }}-${{ steps.seed.outputs.src }}
+
+      - name: 兼容旧 build_dir 缓存（仅用于首次迁移）
+        id: restore_builddir_legacy
+        if: steps.restore_builddir.outputs.cache-hit != 'true'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: build_dir
           key: pv-builddir-${{ runner.os }}-${{ steps.seed.outputs.hash }}
-          restore-keys: pv-builddir-${{ runner.os }}-
+
+      - name: 校验 build_dir 源码指纹
+        run: |
+          CUR="${{ steps.seed.outputs.src }}"
+          # 迁移前旧缓存的源码指纹（f3c4d43 / 4e4f94a 的 target+package+files+configs+defconfig+feeds）。
+          # 旧缓存没有 marker，只有当前源码仍等于该快照时才接受一次；之后一律按 marker 严格比较。
+          LEGACY="08a0dde6db1ac293"
+          if [ -d build_dir ]; then
+            if [ -f build_dir/.vpnmax-source-fp ]; then
+              OLD=$(cat build_dir/.vpnmax-source-fp)
+              if [ "$OLD" != "$CUR" ]; then
+                echo "build_dir 源码指纹变化（$OLD → $CUR），丢弃旧 build_dir 重新编译"
+                rm -rf build_dir
+              fi
+            elif [ "${{ steps.restore_builddir.outputs.cache-hit }}" != "true" ]; then
+              if [ "$CUR" != "$LEGACY" ]; then
+                echo "旧 build_dir 缓存无法确认源码版本（当前 $CUR ≠ 迁移快照 $LEGACY），丢弃"
+                rm -rf build_dir
+              else
+                echo "接受旧 build_dir 缓存（源码指纹与迁移快照一致：$CUR）"
+              fi
+            fi
+          fi
+          mkdir -p build_dir
+          printf '%s\n' "$CUR" > build_dir/.vpnmax-source-fp
 
       - name: 安装编译依赖
         run: |
@@ -189,6 +250,17 @@ jobs:
           for d in ${{ steps.variants.outputs.devs }}; do
             echo "${T}_${d}=y" >> .config
           done
+
+          # kmods=needed：只编固件与所选软件包依赖的 kmod，不编全量 kmod 仓库（冷编译从 5h+ 显著缩短）。
+          # kmods=all：保留 ALL_KMODS，packages.tar.zst 才包含全部 kmod。
+          if [ "${{ steps.variants.outputs.kmods }}" = "needed" ]; then
+            if grep -q '^CONFIG_ALL_KMODS=y' .config; then
+              sed -i 's/^CONFIG_ALL_KMODS=y/# CONFIG_ALL_KMODS is not set/' .config
+            fi
+            echo "kmods=needed: 已关闭 CONFIG_ALL_KMODS（只编所需 kmod）"
+          else
+            echo "kmods=all: 保留 CONFIG_ALL_KMODS=y（全量 kmod）"
+          fi
 
           fail=0
           echo "--- 必须有 ---"
@@ -651,16 +723,20 @@ jobs:
           done
           echo 'OK  三个变体镜像齐全'
 
-          # ALL_KMODS 是否真的生效：看 packages/ 里的 kmod 数量
+          # 包仓库校验：kmods=all 时 ALL_KMODS 必须真的生效；kmods=needed 只要求 packages 目录存在
           PKG="$MDIR/packages"
           [ -d "$PKG" ] || { echo '没有 packages 目录'; exit 1; }
           KMOD=$(find "$PKG" -maxdepth 1 -name 'kmod-*.ipk' | wc -l)
           ALL=$(find "$PKG" -maxdepth 1 -name '*.ipk' | wc -l)
           echo "包仓库: kmod=$KMOD, 总计=$ALL"
-          if [ "$KMOD" -lt 300 ]; then
-            echo "ALL_KMODS 似乎没生效（kmod 只有 $KMOD 个）"; exit 1
+          if [ "${{ steps.variants.outputs.kmods }}" = "all" ]; then
+            if [ "$KMOD" -lt 300 ]; then
+              echo "ALL_KMODS 似乎没生效（kmod 只有 $KMOD 个）"; exit 1
+            fi
+            echo 'OK  ALL_KMODS 生效'
+          else
+            echo "kmods=needed：跳过 ALL_KMODS≥300 校验（kmod=$KMOD，仅含本次固件所需包）"
           fi
-          echo 'OK  ALL_KMODS 生效'
 
       - name: 收集产物
         run: |
@@ -702,12 +778,14 @@ jobs:
         run: |
           echo "BUILD_TIME=$(date +'%Y%m%d-%H%M%S')" >> "$GITHUB_ENV"
           echo "BUILD_NUM=${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "KMODS_MODE=${{ steps.variants.outputs.kmods }}" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: success()
         with:
           name: TR3000-${{ steps.variants.outputs.label }}-${{ env.BUILD_TIME }}
           path: /tmp/out/*
+          retention-days: 14
 
       - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         if: success()
@@ -719,12 +797,14 @@ jobs:
           body: |
             **这次编的版本**：${{ steps.variants.outputs.label }}
             （${{ steps.variants.outputs.devs }}）
+            **包范围**：`kmods=${{ steps.variants.outputs.kmods }}`
+            （`needed` = 只编固件所需包，编译快；`all` = ALL_KMODS 全量 kmod，编译慢但 packages 仓库完整）
 
             **文件名怎么看**（GitHub 只允许 ASCII 资产名，所以用英文）
             - `TR3000-<版本>-upgrade.bin` = 刷机包（`squashfs-sysupgrade`），日常升级用这个
             - `TR3000-<版本>-recovery.bin` = 救砖包（`initramfs-kernel`），系统起不来时用
             - `SHA256SUMS.txt` = 校验值（全部固件 + `packages.tar.zst`）
-            - `packages.tar.zst` = 本地 ipk 包仓库（刷机用不到；覆盖全部 kmod + 应用包）
+            - `packages.tar.zst` = 本地 ipk 包仓库（刷机用不到；`kmods=all` 覆盖全部 kmod + 应用包，`kmods=needed` 只含本次构建选中的包）
 
             **版本标签别混**：`64M` = **128MB 闪存** + 原厂 U-Boot 布局（UBI 64MiB）；
             `112M` = **128MB 闪存** + U-Boot Mod 布局（UBI 112MiB，必须已刷匹配布局的 U-Boot）；
@@ -738,30 +818,53 @@ jobs:
             - 底座 padavanonly/immortalwrt-mt798x-mtwifi（原 immortalwrt-mt798x-6.6）
           files: /tmp/out/*
 
-      - name: 保存 ccache
+      - name: 清理旧固件 Release（只保留最近 5 个 tr3000-*）
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mapfile -t tags < <(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+            --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("tr3000-"))] | sort_by(.createdAt) | reverse | .[].tagName')
+          echo "当前 tr3000-* Release: ${#tags[@]} 个（保留最近 5 个）"
+          for ((i=5; i<${#tags[@]}; i++)); do
+            echo "删除旧 Release: ${tags[$i]}"
+            gh release delete "${tags[$i]}" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          done
+
+      - name: 缓存体积诊断
         if: always()
+        run: |
+          echo '--- 缓存目录总大小 ---'
+          du -sh .ccache dl staging_dir build_dir 2>/dev/null | sort -h || true
+          echo '--- build_dir Top 15 ---'
+          du -sh build_dir/* 2>/dev/null | sort -h | tail -15 || true
+
+      - name: 保存 ccache
+        if: always() && steps.restore_ccache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .ccache
           key: pv-ccache-${{ runner.os }}-${{ steps.seed.outputs.hash }}
 
       - name: 保存 dl
-        if: always()
+        if: always() && steps.restore_dl.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: dl
           key: pv-dl-${{ runner.os }}-${{ steps.seed.outputs.hash }}
 
       - name: 保存工具链
-        if: always()
+        if: always() && steps.restore_toolchain.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: staging_dir
           key: pv-toolchain-${{ runner.os }}-${{ steps.seed.outputs.hash }}
 
-      - name: 保存 build_dir
-        if: always()
+      - name: 保存 build_dir（v2：按源码指纹隔离）
+        if: always() && steps.restore_builddir.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: build_dir
-          key: pv-builddir-${{ runner.os }}-${{ steps.seed.outputs.hash }}
+          key: pv-builddir-v2-${{ runner.os }}-${{ steps.seed.outputs.hash }}-${{ steps.seed.outputs.src }}

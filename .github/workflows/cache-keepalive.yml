@@ -1,0 +1,93 @@
+# 缓存保活：GitHub Actions 的缓存闲置约 7 天会被回收。本项目不是每天构建，
+# 所以每周两次只做 actions/cache/restore（不编译、不保存），给四层缓存续期。
+# 每个缓存恢复后立刻删除目录，避免 14.5GB 缓存同时占满 runner 磁盘。
+name: 缓存保活
+
+on:
+  schedule:
+    # 每周一、周四 03:00 UTC（北京时间 11:00）
+    - cron: "0 3 * * 1,4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-keepalive
+  cancel-in-progress: true
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 1
+
+      - name: 计算缓存 key（与 build-firmware.yml 同一算法）
+        id: seed
+        run: |
+          H=$(cat feeds.conf.default configs/feeds-pins \
+                defconfig/mt7981-ax3000.config \
+                target/linux/mediatek/filogic/config-6.6 \
+                target/linux/generic/hack-6.6/602-net-tcp_bbr-bbrv3.patch \
+              | sha256sum | cut -c1-16)
+          SRC=$(git ls-tree -r HEAD -- target package files configs defconfig feeds.conf.default \
+                | sha256sum | cut -c1-16)
+          echo "hash=$H" >> "$GITHUB_OUTPUT"
+          echo "src=$SRC" >> "$GITHUB_OUTPUT"
+          echo "配置种子: $H / 源码指纹: $SRC"
+
+      - name: 腾出磁盘
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+            /usr/local/share/boost /usr/local/.ghcup /opt/hostedtoolcache \
+            /usr/local/share/chromium /usr/share/swift 2>/dev/null || true
+          df -h /
+
+      - name: 续期 ccache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .ccache
+          key: pv-ccache-${{ runner.os }}-${{ steps.seed.outputs.hash }}
+      - name: 清理 ccache 临时目录
+        if: always()
+        run: rm -rf .ccache
+
+      - name: 续期 dl
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: dl
+          key: pv-dl-${{ runner.os }}-${{ steps.seed.outputs.hash }}
+      - name: 清理 dl 临时目录
+        if: always()
+        run: rm -rf dl
+
+      - name: 续期工具链
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: staging_dir
+          key: pv-toolchain-${{ runner.os }}-${{ steps.seed.outputs.hash }}
+      - name: 清理工具链临时目录
+        if: always()
+        run: rm -rf staging_dir
+
+      - name: 续期 build_dir（v2：带源码指纹）
+        id: bd
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: build_dir
+          key: pv-builddir-v2-${{ runner.os }}-${{ steps.seed.outputs.hash }}-${{ steps.seed.outputs.src }}
+
+      - name: 续期 build_dir（旧 key，迁移期兼容）
+        if: steps.bd.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: build_dir
+          key: pv-builddir-${{ runner.os }}-${{ steps.seed.outputs.hash }}
+
+      - name: 清理 build_dir 临时目录
+        if: always()
+        run: rm -rf build_dir
