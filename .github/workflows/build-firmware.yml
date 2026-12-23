@@ -39,18 +39,18 @@ jobs:
       # 直接编译本分支源码树，不再 clone 上游覆盖掉定制
       # 不再中途 git clone 上游把这一切覆盖掉。
       - name: 检出源码
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 1
 
       # 预检：run 块是字符串，YAML 合法不等于 shell 合法。
       # 实测踩过：改 for 循环时漏了循环体，CI 跑 9 分钟才报 syntax error。
-      - name: 工作流自检（run 块 shell 语法）
+      - name: 工作流自检（YAML 重复 key / run 块 shell 语法 / action SHA pin）
         run: |
           python3 -c 'import yaml' 2>/dev/null \
             || sudo apt-get install -y -qq python3-yaml
           python3 scripts/check-workflow-shell.py \
-            .github/workflows/build-firmware.yml
+            .github/workflows/*.yml
 
       # 手动触发时只编选中的变体；push 触发默认 all。
       # 三个变体共用同一轮内核与软件包编译，差别只在 rootfs 组装与镜像，
@@ -115,28 +115,28 @@ jobs:
           echo "缓存种子: $H"
 
       - name: 恢复 ccache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .ccache
           key: pv-ccache-${{ runner.os }}-${{ steps.seed.outputs.hash }}
           restore-keys: pv-ccache-${{ runner.os }}-
 
       - name: 恢复 dl
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: dl
           key: pv-dl-${{ runner.os }}-${{ steps.seed.outputs.hash }}
           restore-keys: pv-dl-${{ runner.os }}-
 
       - name: 恢复工具链
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: staging_dir
           key: pv-toolchain-${{ runner.os }}-${{ steps.seed.outputs.hash }}
           restore-keys: pv-toolchain-${{ runner.os }}-
 
       - name: 恢复 build_dir
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: build_dir
           key: pv-builddir-${{ runner.os }}-${{ steps.seed.outputs.hash }}
@@ -686,11 +686,13 @@ jobs:
               echo "  $(basename "$dst")"
             done
           done
-          ( cd /tmp/out && sha256sum *.bin > SHA256SUMS.txt )
-          echo '--- 校验值 ---'; cat /tmp/out/SHA256SUMS.txt
           # 打包整个包仓库（含全部 kmod），这是刷完机后自由装包的关键
           tar -C "$MDIR" -I 'zstd -19 -T0' \
             -cf /tmp/out/packages.tar.zst packages
+          # 校验和覆盖本轮发布的全部二进制：固件 + 离线包仓库
+          # （旧顺序先写 SHA 再 tar，packages.tar.zst 没有摘要，发布出去无法核对）
+          ( cd /tmp/out && sha256sum *.bin packages.tar.zst > SHA256SUMS.txt )
+          echo '--- 校验值 ---'; cat /tmp/out/SHA256SUMS.txt
           ls -lh /tmp/out/
           NF=$(find /tmp/out -maxdepth 1 -name 'TR3000-*.bin' | wc -l)
           echo "固件文件: $NF 个"
@@ -701,13 +703,13 @@ jobs:
           echo "BUILD_TIME=$(date +'%Y%m%d-%H%M%S')" >> "$GITHUB_ENV"
           echo "BUILD_NUM=${{ github.run_number }}" >> "$GITHUB_ENV"
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: success()
         with:
           name: TR3000-${{ steps.variants.outputs.label }}-${{ env.BUILD_TIME }}
           path: /tmp/out/*
 
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         if: success()
         with:
           tag_name: tr3000-${{ env.BUILD_TIME }}
@@ -719,43 +721,47 @@ jobs:
             （${{ steps.variants.outputs.devs }}）
 
             **文件名怎么看**（GitHub 只允许 ASCII 资产名，所以用英文）
-            - `TR3000-<版本>-upgrade.bin` = 刷机包，日常升级用这个
-            - `TR3000-<版本>-recovery.bin` = 救砖包，系统起不来时用
-            - `SHA256SUMS.txt` = 校验值
-            - `packages.tar.zst` = 本地包仓库（刷机用不到）
+            - `TR3000-<版本>-upgrade.bin` = 刷机包（`squashfs-sysupgrade`），日常升级用这个
+            - `TR3000-<版本>-recovery.bin` = 救砖包（`initramfs-kernel`），系统起不来时用
+            - `SHA256SUMS.txt` = 校验值（全部固件 + `packages.tar.zst`）
+            - `packages.tar.zst` = 本地 ipk 包仓库（刷机用不到；覆盖全部 kmod + 应用包）
+
+            **版本标签别混**：`64M` = **128MB 闪存** + 原厂 U-Boot 布局（UBI 64MiB）；
+            `112M` = **128MB 闪存** + U-Boot Mod 布局（UBI 112MiB，必须已刷匹配布局的 U-Boot）；
+            `256M` = **256MB 闪存**硬件批次（R103，UBI 230MiB）。前两个是 128MB 机器，别按标签字面选。
 
             **构建信息**
             - 编号 ${{ github.run_number }} / 触发 ${{ github.event_name }}
             - 提交 ${{ github.sha }}
             - 时间 ${{ env.BUILD_TIME }}
             - 内核 6.6.133 + BBRv3（CachyOS 6.6 移植）
-            - 底座 padavanonly/immortalwrt-mt798x-6.6
+            - 底座 padavanonly/immortalwrt-mt798x-mtwifi（原 immortalwrt-mt798x-6.6）
           files: /tmp/out/*
 
       - name: 保存 ccache
         if: always()
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .ccache
           key: pv-ccache-${{ runner.os }}-${{ steps.seed.outputs.hash }}
 
       - name: 保存 dl
         if: always()
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: dl
           key: pv-dl-${{ runner.os }}-${{ steps.seed.outputs.hash }}
 
       - name: 保存工具链
         if: always()
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: staging_dir
           key: pv-toolchain-${{ runner.os }}-${{ steps.seed.outputs.hash }}
 
       - name: 保存 build_dir
         if: always()
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: build_dir
           key: pv-builddir-${{ runner.os }}-${{ steps.seed.outputs.hash }}

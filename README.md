@@ -1,6 +1,6 @@
 # ImmortalWrt for Cudy TR3000
 
-基于 [padavanonly/immortalwrt-mt798x-6.6](https://github.com/padavanonly/immortalwrt-mt798x-6.6) 的 Cudy TR3000 v1 定制固件，适用于 MT7981 (Filogic 820) 平台。
+基于 [padavanonly/immortalwrt-mt798x-mtwifi](https://github.com/padavanonly/immortalwrt-mt798x-mtwifi)（原名 `immortalwrt-mt798x-6.6`，GitHub 自动重定向）`openwrt-24.10-6.6` 分支快照的 Cudy TR3000 v1 定制固件，适用于 MT7981 (Filogic 820) 平台。
 
 ## 特性
 
@@ -14,6 +14,20 @@
 - **文件共享**：ksmbd (SMB) + wsdd2 局域网发现 + dufs（Web 文件服务器）
 - **主题**：Argon / Aurora / Vantage 三套 + 一键切换（系统 → 主题切换）
 - **诊断工具**：`timeout`（busybox applet）、`kdig`、`tcping`、`tcpdump`、`iperf3`、`mtr`、`conntrack`
+
+## 变体怎么选（先看这个）
+
+工作流输入 `variant` 的三个值对应三个设备 profile。**标签里的 64M/112M/256M 不是闪存容量**，前两个都是 128MB 闪存的机器：
+
+| variant | 设备 profile | 适用硬件 / 前提 | UBI 分区 | Release 资产前缀 |
+| --- | --- | --- | --- | --- |
+| `64M` | `cudy_tr3000-v1`（R47） | **128MB 闪存** + 原厂 Cudy U-Boot 分区布局 | 64 MiB（`reg = <0x5c0000 0x4000000>`） | `TR3000-64M-original-uboot-*` |
+| `112M`（当前在用） | `cudy_tr3000-v1-ubootmod`（R47） | **128MB 闪存** + 已刷 OpenWrt U-Boot Mod 布局 | 112 MiB（`reg = <0x5c0000 0x7000000>`） | `TR3000-112M-ubootmod-*` |
+| `256M` | `cudy_tr3000-v1-256mb`（R103） | **仅 256MB 闪存批次**，128MB 机器绝不适用 | 230 MiB（`reg = <0x5c0000 0xe600000>`） | `TR3000-256M-256mb-*` |
+
+- `64M` 只剩约 64 MiB UBI 空间，应用装多了容易紧张；`112M` 是给已刷 U-Boot Mod 三分区布局的机器，**原厂 U-Boot 的机器直接刷 `112M` 会因分区表不匹配起不来**。
+- 本仓库 Release **不包含 U-Boot**。`112M` / `256M` 能否启动取决于你机器上已有的 U-Boot 布局；没有匹配的 U-Boot 时请先准备并核对，不要把 `ubootmod` 固件往原厂布局的机子上灌。需要配套 128M 三分区 / 256M DHCP U-Boot 可参考 [weekdaycare/immortalwrt-mt7981-cudy-tr3000](https://github.com/weekdaycare/immortalwrt-mt7981-cudy-tr3000)（自行评估，本仓库只发固件）。
+- 日常升级用 `*-upgrade.bin`（`squashfs-sysupgrade`），系统起不来时用 `*-recovery.bin`（`initramfs-kernel`）；下载后先核对 `SHA256SUMS.txt`。
 
 ## 预置包
 
@@ -73,6 +87,10 @@ make -j$(nproc) V=s
 > `build-local.sh` 与 CI 都带「自愈」步骤（跑完 `make defconfig` 后逐条检查关键包与三个变体，缺了就补回来再跑一遍）。
 > **这些包不能手写进自愈列表**：`luci-i18n-*` 这类符号由 `luci.mk` 自动生成、不在 metadata 里，写进去会让自愈永不收敛。
 
+> **优先用 `./build-local.sh`**，不要照上面那四行裸跑：手写流程没有 `scripts/heal-config.sh` 自愈，也没有执行位/CRLF 修复和产物校验。
+> 在 Windows 上请用 WSL2 Ubuntu（或原生 Linux）跑 `build-local.sh`；脚本用 `nproc`、`/usr/lib/ccache` 与 `tar -I zstd`，Git Bash 下跑不通。
+> CI 固定在 `ubuntu-22.04`（与本地验证环境一致；24.04 的 glibc 默认隐藏 `off64_t`，host binutils 需要额外宏）。
+
 ### 本地增量编译
 
 ```bash
@@ -86,21 +104,28 @@ make -j$(nproc) V=s
 
 GitHub Actions（`ubuntu-22.04`，超时 360 分钟）：
 
+- **工作流自检先跑**：`scripts/check-workflow-shell.py .github/workflows/*.yml` 解析 YAML（重复 key 直接报错）、把每个 `run:` 块过 `bash -n`、并要求所有 `uses:` pin 到 40 位 commit SHA（不再用可被上游改写的 `@v5` 浮动 tag）
 - ccache + `dl` + `toolchain` + `build_dir` 四层缓存，缓存 key 由 `feeds.conf.default` + `defconfig` + 内核 config + BBRv3 补丁内容哈希决定
 - 冷启动约 3~5 小时；缓存命中约 77~110 分钟（实测）
-- 产物上传 Artifact 并附到 Release
+- 产物上传 Artifact 并附到 Release；`SHA256SUMS.txt` 覆盖全部固件 **和 `packages.tar.zst`**
+
+## 上游与更新巡检
+
+- 本仓库是 padavanonly 的源码树**本地快照 + 定制**（源码定格在 2026-11-07），设备定义 / DTS / 闭源驱动来自上游，`VPNMAX` 式的自动 merge 不适用；上游 2026-12 已更名为 `padavanonly/immortalwrt-mt798x-mtwifi`。
+- `.github/workflows/watch-upstream.yml` 每月 1 日 02:00 UTC 比对上游 `openwrt-24.10-6.6` HEAD 与 `configs/upstream-watch` 基线：**有前进就让任务失败发通知**，Job Summary 附 compare 链接；只报告，不自动 merge、不改文件。评估并同步（或决定跳过）后，手动把 `configs/upstream-watch` 的首个 SHA 更新为新基线。
+- `configs/upstream-watch` 里的 `c377f2a9…` 是 2026-12-23 观察到的上游 HEAD，用作**未来巡检参照点**，不代表本分支已经同步到它。同步上游时优先评估内核/驱动/DTS 与分区布局改动，不要盲合。
 
 ## 刷机
 
-1. 下载对应变体：`*-cudy_tr3000-v1-{,,ubootmod-,256mb-}squashfs-sysupgrade.bin`
-2. LuCI 系统 → 备份/升级，或 `sysupgrade -n`
-3. 首次启动后访问 `http://192.168.6.1`
+1. 先按上面「变体怎么选」确认你的闪存和 U-Boot 布局，只下载对应前缀的升级包（如 `TR3000-112M-ubootmod-upgrade.bin`）。
+2. 核对 `SHA256SUMS.txt`（`sha256sum -c` 或手动比对）。
+3. LuCI 系统 → 备份/升级，或 `sysupgrade -n <文件>`；首次启动后访问 `http://192.168.6.1`。
 
 ## 致谢
 
 - [OpenWrt](https://openwrt.org)
 - [ImmortalWrt](https://github.com/immortalwrt)
-- [padavanonly/immortalwrt-mt798x-6.6](https://github.com/padavanonly/immortalwrt-mt798x-6.6)
+- [padavanonly/immortalwrt-mt798x-mtwifi](https://github.com/padavanonly/immortalwrt-mt798x-mtwifi)（原 `immortalwrt-mt798x-6.6`）
 - [kenzok8/openwrt-packages](https://github.com/kenzok8/openwrt-packages)
 - 主题：[sbwml/luci-theme-argon](https://github.com/sbwml/luci-theme-argon)、[eamonxg/luci-theme-aurora](https://github.com/eamonxg/luci-theme-aurora)、[anothaDev/luci-theme-vantage](https://github.com/anothaDev/luci-theme-vantage)
 

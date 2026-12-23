@@ -1,0 +1,74 @@
+# 上游更新巡检：上游 openwrt-24.10-6.6 前进时让定时任务失败（GitHub 会发失败通知），
+# 并在 Job Summary 给出对比链接。只报告，不自动 merge、不改任何文件。
+# 同步/评估完成后，手动把 configs/upstream-watch 的首个 SHA 更新为新的上游 HEAD。
+name: 上游更新巡检
+
+on:
+  schedule:
+    # 每月 1 日 02:00 UTC（北京时间 10:00）；与 weekdaycare 的每月更新检查同节奏。
+    - cron: "0 2 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: true
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: 比对上游分支 HEAD 与巡检基线
+        run: |
+          set -euo pipefail
+          UPSTREAM_REPO="padavanonly/immortalwrt-mt798x-mtwifi"
+          UPSTREAM_URL="https://github.com/${UPSTREAM_REPO}.git"
+          UPSTREAM_BRANCH="openwrt-24.10-6.6"
+
+          baseline=$(grep -v '^[[:space:]]*#' configs/upstream-watch | awk 'NF { print $1; exit }')
+          if ! [[ "$baseline" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error file=configs/upstream-watch::巡检基线缺失或格式不对: ${baseline:-空}"
+            exit 2
+          fi
+
+          head=$(git ls-remote "$UPSTREAM_URL" "refs/heads/${UPSTREAM_BRANCH}" | awk '{ print $1 }')
+          if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::无法读取上游 ${UPSTREAM_REPO}@${UPSTREAM_BRANCH} 的 HEAD（网络）"
+            exit 2
+          fi
+
+          compare_url="https://github.com/${UPSTREAM_REPO}/compare/${baseline}...${head}"
+          {
+            echo "## 上游更新巡检：\`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\`"
+            echo
+            echo "| 项 | commit |"
+            echo "| --- | --- |"
+            echo "| 巡检基线 | [\`${baseline}\`](https://github.com/${UPSTREAM_REPO}/commit/${baseline}) |"
+            echo "| 上游 HEAD | [\`${head}\`](https://github.com/${UPSTREAM_REPO}/commit/${head}) |"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$head" = "$baseline" ]; then
+            echo "上游与巡检基线一致（$head）。"
+            echo "上游没有新提交。" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "上游有新提交：基线 $baseline → HEAD $head"
+          echo "对比：$compare_url"
+          {
+            echo "**上游有新提交，需要人工评估是否同步。**"
+            echo
+            echo "对比：${compare_url}"
+            echo
+            echo "评估并同步（或决定跳过）后，把 \`configs/upstream-watch\` 的首个 SHA 更新为新的基线。"
+            echo "本项目是快照 + 定制，**不会自动 merge**；尤其是分区/驱动/内核改动要先在本分支验证。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=上游有新提交::${UPSTREAM_REPO}@${UPSTREAM_BRANCH} ${baseline:0:12} → ${head:0:12}，详见 Job Summary 的 compare 链接"
+          exit 1

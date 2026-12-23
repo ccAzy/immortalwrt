@@ -1,0 +1,8 @@
+# 上游更新巡检基线（第一个非注释字段 = commit SHA）。
+#
+# 上游仓库 2026-12 起更名为 padavanonly/immortalwrt-mt798x-mtwifi
+# （旧名 padavanonly/immortalwrt-mt798x-6.6 仍由 GitHub 重定向）。
+# 本项目是「本地快照 + 定制」，不会自动 merge 上游；这里只记录「未来巡检的参照点」。
+#
+# 2026-12-23 观察到的上游 openwrt-24.10-6.6 HEAD：
+c377f2a9263b499a6656a290481e19a9824629ea

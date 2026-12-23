@@ -571,6 +571,7 @@ stage_verify() {
 stage_collect() {
   need verify
   log "== collect：打包产物到 dist/ =="
+  rm -rf dist
   mkdir -p dist
   MDIR=bin/targets/mediatek/filogic
   cp "$MDIR"/*cudy* dist/ || {
@@ -578,8 +579,12 @@ stage_collect() {
     exit 1
   }
   tar -C "$MDIR" -I 'zstd -9 -T0' -cf dist/packages.tar.zst packages
+  # 与 CI 同口径：校验和覆盖 dist 下全部产物（固件 + manifest + packages.tar.zst）。
+  # glob 在重定向建文件前展开，所以不会把 SHA256SUMS.txt 自己算进去。
+  ( cd dist && sha256sum * > SHA256SUMS.txt )
   ls -lh dist/
-  log "固件 $(find dist -maxdepth 1 -name '*cudy*' | wc -l) 个 / 包仓库 $(find "$MDIR/packages" -name '*.ipk' | wc -l) 个 ipk"
+  log "固件 $(find dist -maxdepth 1 -name '*cudy*' ! -name '*.manifest' | wc -l) 个 / 包仓库 $(find "$MDIR/packages" -name '*.ipk' | wc -l) 个 ipk"
+  log "校验和: dist/SHA256SUMS.txt $(wc -l < dist/SHA256SUMS.txt) 行"
   mark collect
 }
 
